@@ -1,18 +1,22 @@
 # Sends commit, language and line counts to the platform. The tools are in the image built from image/Dockerfile.
-# The platform keeps one set of counts per project, so only the default branch sends them.
+# The platform keeps one set of counts per project, so only the default branch sends them. The job has no rules for that:
+# without it, a branch with no other job gets no pipeline, and its merge request is blocked where one must succeed.
 Initial::Report:
   stage: initial
   image:
     name: ghcr.io/iiidevops-v3-templates/ci-stats@sha256:ea8ed512b6899d1ce6013cd58f0ddc0d01ef31d149e368d43f960fa30516c55c
     entrypoint: [""]
-  rules:
-    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
   # Counts are not worth stopping a project's own jobs for, such as on a site that cannot pull the image
   allow_failure: true
   timeout: 15 minutes
   variables:
     GIT_DEPTH: 0
   script:
+    - |
+      if [ "$CI_COMMIT_BRANCH" != "$CI_DEFAULT_BRANCH" ]; then
+        echo "Only the default branch, $CI_DEFAULT_BRANCH, sends counts: nothing to do"
+        exit 0
+      fi
     - |
       # Results stay in variables: a file in the project directory would be counted too
       send() {
