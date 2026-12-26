@@ -4,7 +4,8 @@
 Initial::Report:
   stage: initial
   image:
-    name: ghcr.io/iiidevops-v3-templates/ci-stats@sha256:ea8ed512b6899d1ce6013cd58f0ddc0d01ef31d149e368d43f960fa30516c55c
+    # GitHub Actions writes this line: the digest, and the git hash of the image/ that it is built from
+    name: ghcr.io/iiidevops-v3-templates/ci-stats@sha256:ea8ed512b6899d1ce6013cd58f0ddc0d01ef31d149e368d43f960fa30516c55c # image/ 381adbf4a890a0e7eb1ba8eca705ac8688f4b741
     entrypoint: [""]
   # Counts are not worth stopping a project's own jobs for, such as on a site that cannot pull the image
   allow_failure: true

@@ -6,9 +6,7 @@ on:
     branches-ignore: [main]
     paths: [image/**]
 
-permissions:
-  contents: write
-  packages: write
+permissions: {}
 
 # A newer image of the same branch replaces one that is still being built
 concurrency:
@@ -16,38 +14,60 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  publish:
+  build:
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
     env:
       IMAGE: ghcr.io/${{ github.repository_owner }}/ci-stats:${{ github.sha }}
+    outputs:
+      digest: ${{ steps.push.outputs.digest }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - run: docker build -t "$IMAGE" --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" image
       - run: echo "$GITHUB_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
         env:
           GITHUB_TOKEN: ${{ github.token }}
-      - run: docker push "$IMAGE"
+      - id: push
+        run: |
+          docker push "$IMAGE"
+          digest=$(docker inspect --format '{{index .RepoDigests 0}}' "$IMAGE" | grep -oE 'sha256:[0-9a-f]{64}$')
+          echo "$IMAGE@$digest" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+
+  commit:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      DIGEST: ${{ needs.build.outputs.digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # GitHub starts no workflow for a commit that is pushed with this token
       - name: Commit the digest to the branch
         run: |
           file=templates/init.gitlab-ci.yml
-          digest=$(docker inspect --format '{{index .RepoDigests 0}}' "$IMAGE" | grep -oE 'sha256:[0-9a-f]{64}$')
-          echo "$IMAGE@$digest" | tee -a "$GITHUB_STEP_SUMMARY"
+          tree=$(git rev-parse HEAD:image)
 
           # The branch can have new commits by now: add to them, and never force the push
           git fetch --depth 1 origin "refs/heads/$GITHUB_REF_NAME"
-          if [ "$(git rev-parse HEAD:image)" != "$(git rev-parse FETCH_HEAD:image)" ]; then
+          if [ "$tree" != "$(git rev-parse FETCH_HEAD:image)" ]; then
             echo "::error::image/ has changed since: the run of that commit updates the digest"
             exit 1
           fi
           git checkout --detach FETCH_HEAD
 
-          count=$(grep -cE 'ci-stats@sha256:[0-9a-f]{64}$' "$file" || true)
+          line='(ci-stats@)sha256:[0-9a-f]{64} # image/ [0-9a-f]{40}$'
+          count=$(grep -cE "$line" "$file" || true)
           if [ "$count" != 1 ]; then
             echo "::error file=$file::expected one line with the digest of ci-stats, found $count"
             exit 1
           fi
-          sed -i -E "s/(ci-stats@)sha256:[0-9a-f]{64}$/\1$digest/" "$file"
+          sed -i -E "s|$line|\1$DIGEST # image/ $tree|" "$file"
           if git diff --quiet; then
             echo "The digest is the same"
             exit 0
