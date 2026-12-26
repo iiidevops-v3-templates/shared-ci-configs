@@ -1,122 +1,45 @@
-.initial-common:
-  stage: initial
-
-  variables:
-    GIT_DEPTH: 0
-
-Initial::Commit Counts:
-  extends:
-    - .initial-common
-  image:
-    name: debian:stable-slim
-  artifacts:
-    reports:
-      dotenv: commits.env
-    paths:
-      - commits_by_date.json
-  before_script:
-    - apt-get update
-    - apt-get install -y git-extras bsdmainutils git jq
-  script:
-    - git-summary
-    - git-count
-    - echo "TOTAL_COUNTS=$(git rev-list --count --all)" >> commits.env
-    - echo "DEFAULT_BRANCH_COUNTS=$(git rev-list --count origin/${CI_DEFAULT_BRANCH})" >> commits.env
-    - |
-      echo "Get commits by date"
-      git log --format='%ad' --date=short | sort | uniq -c | \
-        awk '{print "{\"date\":\"" $2 "\",\"count\":" $1 "}"}' | \
-        jq -s '.' > commits_by_date.json
-
-Initial::Languages:
-  stage: initial
-  image:
-    name: golang:1.23
-  artifacts:
-    paths:
-      - enry_report.txt
-  script:
-    - go install github.com/go-enry/go-enry/v2/cmd/enry@latest
-    - enry > enry_report.txt
-    - cat enry_report.txt
-
-Initial::CLOC:
-  stage: initial
-  image:
-    name: aldanial/cloc:2.08
-    entrypoint: [ "" ]
-  artifacts:
-    paths:
-      - cloc_report.json
-  script:
-    - /usr/src/cloc . --timeout 0 --no-autogen
-    - /usr/src/cloc . --timeout 0 --no-autogen --json > cloc_report.json
-
+# Sends commit, language and line counts to the platform. The tools are in the image built from image/Dockerfile.
+# The platform keeps one set of counts per project, so only the default branch sends them. The job has no rules for that:
+# without it, a branch with no other job gets no pipeline, and its merge request is blocked where one must succeed.
 Initial::Report:
   stage: initial
   image:
-    name: alpine:latest
+    name: ghcr.io/iiidevops-v3-templates/ci-stats@sha256:ea8ed512b6899d1ce6013cd58f0ddc0d01ef31d149e368d43f960fa30516c55c
+    entrypoint: [""]
+  # Counts are not worth stopping a project's own jobs for, such as on a site that cannot pull the image
+  allow_failure: true
+  timeout: 15 minutes
   variables:
-    FILE_COMMIT_BY_DATE: "commits_by_date.json"
-    FILE_ENRY_REPORT: "enry_report.txt"
-    FILE_CLOC_REPORT: "cloc_report.json"
-    GIT_STRATEGY: none # This job does not need to clone the repository
-  needs:
-    - Initial::Commit Counts
-    - Initial::Languages
-    - Initial::CLOC
-  before_script:
-    - apk add --no-cache --update curl jq
+    GIT_DEPTH: 0
   script:
     - |
-      if [ -z "$TOTAL_COUNTS" ] || [ -z "$DEFAULT_BRANCH_COUNTS" ]; then
-        echo "Error: Missing commit counts data. Cannot send report."
-        exit 1
-      else
-        echo "Sending commit counts report: total=$TOTAL_COUNTS, default branch=$DEFAULT_BRANCH_COUNTS"
-        curl -fsSL -X POST "${DEVOPS_API}/v3/gitlab/devops-statics/commit-counts" \
-          -H "Authorization: Bearer ${DEVOPS_TOKEN}" \
-          -H "Content-Type: application/json" \
-          -d "{\"pipeline_id\": ${CI_PIPELINE_ID}, \"total\": ${TOTAL_COUNTS}, \"default_branch\": ${DEFAULT_BRANCH_COUNTS}}"
-      fi  
+      if [ "$CI_COMMIT_BRANCH" != "$CI_DEFAULT_BRANCH" ]; then
+        echo "Only the default branch, $CI_DEFAULT_BRANCH, sends counts: nothing to do"
+        exit 0
+      fi
     - |
-      if [ -f "$FILE_COMMIT_BY_DATE" ]; then
-        echo "Sending commits by date report."
-        jq -n --argjson data "$(cat $FILE_COMMIT_BY_DATE)" --argjson pid "${CI_PIPELINE_ID}" \
-          '{"pipeline_id": $pid, "data": $data}' | \
-        curl -fsSL -X POST "${DEVOPS_API}/v3/gitlab/devops-statics/commits-by-date" \
+      # Results stay in variables: a file in the project directory would be counted too
+      send() {
+        echo "Sending $1"
+        curl -fsSL --connect-timeout 10 --max-time 60 -X POST "${DEVOPS_API}/v3/gitlab/devops-statics/$1" \
           -H "Authorization: Bearer ${DEVOPS_TOKEN}" \
           -H "Content-Type: application/json" \
           -d @-
-      else
-        echo "Error: Commits by date report not found."
-        exit 1
-      fi
-
-      if [ -f "$FILE_ENRY_REPORT" ]; then
-        echo "Sending enry report."
-        enry_data=$(cat $FILE_ENRY_REPORT)
-        jq -n --arg data "$enry_data" --argjson pid "${CI_PIPELINE_ID}" \
-          '{"pipeline_id": $pid, "data": $data}' | \
-        curl -fsSL -X POST "${DEVOPS_API}/v3/gitlab/devops-statics/languages" \
-          -H "Authorization: Bearer ${DEVOPS_TOKEN}" \
-          -H "Content-Type: application/json" \
-          -d @-
-      else
-        echo "Error: Enry report not found."
-        exit 1
-      fi
-
-      if [ -f "$FILE_CLOC_REPORT" ]; then
-        echo "Sending cloc report."
-        cloc_data=$(cat $FILE_CLOC_REPORT)
-        jq -n --argjson data "$cloc_data" --argjson pid "${CI_PIPELINE_ID}" \
-          '{"pipeline_id": $pid, "data": ($data | tostring)}' | \
-        curl -fsSL -X POST "${DEVOPS_API}/v3/gitlab/devops-statics/cloc" \
-          -H "Authorization: Bearer ${DEVOPS_TOKEN}" \
-          -H "Content-Type: application/json" \
-          -d @-
-      else
-        echo "Error: CLOC report not found."
-        exit 1
-      fi
+        echo
+      }
+    - git shortlog -sn --all
+    - total=$(git rev-list --count --all)
+    - default_branch=$(git rev-list --count "origin/${CI_DEFAULT_BRANCH}")
+    - |
+      jq -n --argjson pid "$CI_PIPELINE_ID" --argjson total "$total" --argjson default_branch "$default_branch" \
+        '{pipeline_id: $pid, total: $total, default_branch: $default_branch}' | send commit-counts
+    - |
+      git log --format='%ad' --date=short | sort | uniq -c | \
+        awk '{print "{\"date\":\"" $2 "\",\"count\":" $1 "}"}' | \
+        jq -s --argjson pid "$CI_PIPELINE_ID" '{pipeline_id: $pid, data: .}' | send commits-by-date
+    - languages=$(enry)
+    - echo "$languages"
+    - jq -n --argjson pid "$CI_PIPELINE_ID" --arg data "$languages" '{pipeline_id:$pid, data:$data}' | send languages
+    - lines=$(cloc . --timeout 0 --no-autogen --json)
+    - echo "$lines"
+    - echo "$lines" | jq --argjson pid "$CI_PIPELINE_ID" '{pipeline_id:$pid, data:tostring}' | send cloc
