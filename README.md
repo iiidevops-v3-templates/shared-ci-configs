@@ -16,8 +16,10 @@ platform already includes it, so there is nothing to copy.
 Every project of a site uses `main` as soon as an administrator syncs the templates there, so try a change on a branch
 first: set `ref` to that branch in one test project.
 
-When `image/` changes, GitHub Actions publishes a new `ghcr.io/iiidevops-v3-templates/ci-stats`. Put the digest from the
-summary of that run in `templates/init.gitlab-ci.yml`; until then the job keeps using the old image.
+Change `image/` on a branch too, never directly on `main`. GitHub Actions then publishes a new
+`ghcr.io/iiidevops-v3-templates/ci-stats` and commits its digest to `templates/init.gitlab-ci.yml` on that branch, so pull
+before you go on. It does not build again on `main`, which gets the image that was tested on the branch. If the run fails,
+the branch still has the old digest: run it again before you merge.
 
 ## License
 
