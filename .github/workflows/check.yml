@@ -1,0 +1,25 @@
+name: Check the CI image
+
+# On every push to main, so that it keeps failing until it is put right
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The image is built from this image/
+        run: |
+          file=templates/init.gitlab-ci.yml
+          tree=$(git rev-parse HEAD:image)
+          if ! grep -qE "ci-stats@sha256:[0-9a-f]{64} # image/ $tree$" "$file"; then
+            echo "::error file=$file::this image is not built from the image/ of this commit ($tree): see the README"
+            exit 1
+          fi
