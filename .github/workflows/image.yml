@@ -1,14 +1,19 @@
 name: Publish the CI image
 
+# Not on main: a branch brings the digest of the image that was tested there
 on:
   push:
-    paths:
-      - image/**
-      - .github/workflows/image.yml
+    branches-ignore: [main]
+    paths: [image/**]
 
 permissions:
-  contents: read
+  contents: write
   packages: write
+
+# A newer image of the same branch replaces one that is still being built
+concurrency:
+  group: image-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   publish:
@@ -22,5 +27,32 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
       - run: docker push "$IMAGE"
-      # templates/init.gitlab-ci.yml uses this digest
-      - run: docker inspect --format '{{index .RepoDigests 0}}' "$IMAGE" | tee -a "$GITHUB_STEP_SUMMARY"
+      # GitHub starts no workflow for a commit that is pushed with this token
+      - name: Commit the digest to the branch
+        run: |
+          file=templates/init.gitlab-ci.yml
+          digest=$(docker inspect --format '{{index .RepoDigests 0}}' "$IMAGE" | grep -oE 'sha256:[0-9a-f]{64}$')
+          echo "$IMAGE@$digest" | tee -a "$GITHUB_STEP_SUMMARY"
+
+          # The branch can have new commits by now: add to them, and never force the push
+          git fetch --depth 1 origin "refs/heads/$GITHUB_REF_NAME"
+          if [ "$(git rev-parse HEAD:image)" != "$(git rev-parse FETCH_HEAD:image)" ]; then
+            echo "::error::image/ has changed since: the run of that commit updates the digest"
+            exit 1
+          fi
+          git checkout --detach FETCH_HEAD
+
+          count=$(grep -cE 'ci-stats@sha256:[0-9a-f]{64}$' "$file" || true)
+          if [ "$count" != 1 ]; then
+            echo "::error file=$file::expected one line with the digest of ci-stats, found $count"
+            exit 1
+          fi
+          sed -i -E "s/(ci-stats@)sha256:[0-9a-f]{64}$/\1$digest/" "$file"
+          if git diff --quiet; then
+            echo "The digest is the same"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "chore: use the new CI image" -- "$file"
+          git push origin "HEAD:refs/heads/$GITHUB_REF_NAME"
